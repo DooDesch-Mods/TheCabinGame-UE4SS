@@ -10,6 +10,10 @@ on:
         description: Send the release announcement (check Discord before retry)
         type: boolean
         default: false
+      edit_message_id:
+        description: Replace this existing announcement message instead of sending a new one
+        type: string
+        required: false
 permissions:
   contents: read
 concurrency:
@@ -20,6 +24,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 2
       - uses: actions/setup-python@v7.0.0
         with:
           python-version: '3.13'
@@ -30,6 +36,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.tag }}
           SEND_ANNOUNCEMENT: ${{ inputs.announce }}
+          EDIT_MESSAGE_ID: ${{ inputs.edit_message_id }}
           DISCORD_RELEASE_WEBHOOK: ${{ secrets.DISCORD_RELEASE_WEBHOOK }}
           DISCORD_CHANNEL_ID: '1534536549642014810'
           PRODUCT_NAME: UE4SS for the cabin game
