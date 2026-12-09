@@ -1,18 +1,18 @@
 {
-  "version": "v3.0.1-1164-g5e627997",
-  "assetId": 624373055,
-  "asset": "UE4SS_v3.0.1-1164-g5e627997.zip",
-  "url": "https://github.com/UE4SS-RE/RE-UE4SS/releases/download/experimental/UE4SS_v3.0.1-1164-g5e627997.zip",
-  "sha256": "3c72142a383e25e9f9553ac9e4d5677aa572e98cb369cac57200efb2e381e603",
-  "bytes": 8733058,
-  "sourceCommit": "5e627997bf265ae6fc89d23357543d8c8ac05a6f",
+  "version": "v4.0.0",
+  "assetId": 737650298,
+  "asset": "UE4SS_v4.0.0.zip",
+  "url": "https://github.com/UE4SS-RE/RE-UE4SS/releases/download/v4.0.0/UE4SS_v4.0.0.zip",
+  "sha256": "251ad0d1381a241750e036f5918cbf2b5d7ec58ebc608cb2dd09d459d0c81e45",
+  "bytes": 8758673,
+  "sourceCommit": "30afe5fff94a94c2313e220b2002059a080da9a0",
   "licenseSha256": "ddc030e25d0ea87aca4ae84c0ed3f868d69273c00c0c12ea1e26f1c6130f5d2e",
-  "gameBuild": "25553694",
+  "gameBuild": "26649725",
   "unrealVersion": "5.5",
-  "releaseNotes": "Unmodified UE4SS basic build v3.0.1-1164-g5e627997 for the cabin game. See the release page for the tested game and mod versions. Upstream copyright and MIT license are preserved.",
+  "releaseNotes": "Unmodified UE4SS basic build v4.0.0 for the cabin game. See the release page for the tested game and mod versions. Upstream copyright and MIT license are preserved.",
   "acceptance": {
-    "sha256": "3c72142a383e25e9f9553ac9e4d5677aa572e98cb369cac57200efb2e381e603",
-    "gameBuild": "25553694",
-    "evidence": "Game start, Cabin mods and gameplay passed; Vortex 2.8.0 with extension 0.1.1 installed and purged the original basic ZIP. Approved for Nexus on 2026-10-11."
+    "sha256": "251ad0d1381a241750e036f5918cbf2b5d7ec58ebc608cb2dd09d459d0c81e45",
+    "gameBuild": "26649725",
+    "evidence": "Game build 26649725 with all nine Cabin Lua mods: main menu, solo lobby to seated at the table (13 checks) and LAN host plus peer (21 checks) passed with no Lua errors. ZIP layout matches the accepted v3 basic build for Vortex. Tested on 2026-12-09."
   }
 }
