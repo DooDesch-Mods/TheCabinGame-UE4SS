@@ -1,15 +1,19 @@
-name: Check upstream
+name: Propose UE4SS updates
+# Daily: when UE4SS publishes a newer stable release, open a pull request that selects it.
+# The pull request waits for the in-game test; merging it releases the new version.
 on:
   schedule:
     - cron: '23 7 * * *'
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
+  pull-requests: write
+  actions: write
 concurrency:
   group: upstream-candidate
   cancel-in-progress: false
 jobs:
-  check:
+  propose:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
@@ -18,14 +22,39 @@ jobs:
           python-version: '3.13'
       - name: Check upstream selection guards
         run: python -m unittest discover -s tests -v
-      - name: Find and check a new basic candidate
+      - name: Find a newer stable UE4SS release
         id: candidate
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python tools/distribution.py candidate
+        run: python tools/distribution.py candidate --write
       - uses: actions/upload-artifact@v7.0.2
         if: steps.candidate.outputs.changed == 'true'
         with:
           name: ue4ss-upstream-candidate
           path: dist/candidate/*
           if-no-files-found: error
+      - name: Open the update pull request
+        if: steps.candidate.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.candidate.outputs.version }}
+        run: |
+          set -euo pipefail
+          BRANCH="ue4ss/$VERSION"
+          # A pull request that was closed unmerged counts as a decision; the same version is not proposed again.
+          EXISTING=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$BRANCH" --state all --json url --jq '.[0].url // empty')
+          if [ -n "$EXISTING" ]; then
+            echo "info: UE4SS $VERSION already has a pull request: $EXISTING"
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git switch -c "$BRANCH"
+          git add distribution.json
+          git commit -m "feat(distribution): select ue4ss $VERSION"
+          git push --force origin "$BRANCH"
+          gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$BRANCH" \
+            --title "feat(distribution): select UE4SS $VERSION" --body-file dist/candidate/pull-request.md
+          # Pull requests opened with GITHUB_TOKEN start no workflow, so the checks are dispatched on the branch.
+          gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref "$BRANCH"
+          echo "info: opened the update pull request for UE4SS $VERSION and started its checks"

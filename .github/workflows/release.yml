@@ -1,13 +1,16 @@
 name: Release and update Nexus
+# Merging a pull request that changes the version in distribution.json releases that version: GitHub
+# release, Nexus file and Discord announcement. The in-game acceptance in distribution.json is the gate.
 on:
-  release:
-    types: [published]
+  push:
+    branches: [main]
+    paths: [distribution.json]
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing release tag (check Nexus versions before retry)
+        description: Release tag to retry, e.g. v4.0.0 (empty releases the version on main; check Nexus versions first)
         type: string
-        required: true
+        required: false
       publish_nexus:
         description: Upload a new version to Nexus Mods
         type: boolean
@@ -19,41 +22,86 @@ concurrency:
   cancel-in-progress: false
 jobs:
   publish:
-    if: github.event_name == 'workflow_dispatch' || github.event.release.prerelease == false
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: write
     steps:
       - uses: actions/checkout@v7.0.1
         with:
-          ref: ${{ inputs.tag || github.event.release.tag_name }}
+          ref: ${{ inputs.tag || github.sha }}
+          fetch-depth: 0
       - uses: actions/setup-python@v7.0.0
         with:
           python-version: '3.13'
-      - name: Verify distribution guards
-        run: python -m unittest discover -s tests -v
-      - name: Check release approval and Nexus target
-        id: gate
+      - name: Decide whether this run releases a new UE4SS version
+        id: target
         env:
-          RELEASE_TAG: ${{ inputs.tag || github.event.release.tag_name }}
-          NEXUS_APPROVED_SHA256: ${{ vars.NEXUS_APPROVED_SHA256 }}
+          EVENT: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          VERSION=$(python -c "import json; print(json.load(open('distribution.json'))['version'])")
+          echo "tag=$VERSION" >> "$GITHUB_OUTPUT"
+          if [ "$EVENT" = workflow_dispatch ]; then
+            if [ -n "$INPUT_TAG" ] && [ "$INPUT_TAG" != "$VERSION" ]; then
+              echo "::error::Tag $INPUT_TAG differs from the distribution.json version $VERSION."
+              exit 1
+            fi
+            echo "release=true" >> "$GITHUB_OUTPUT"
+            echo "info: manual run for $VERSION"
+            exit 0
+          fi
+          PREVIOUS=$(git show HEAD^:distribution.json | python -c "import json, sys; print(json.load(sys.stdin)['version'])")
+          if [ "$PREVIOUS" = "$VERSION" ]; then
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            echo "info: distribution.json still selects $VERSION; no release"
+            exit 0
+          fi
+          if git ls-remote --exit-code --tags origin "refs/tags/$VERSION" > /dev/null; then
+            echo "::error::Tag $VERSION already exists. Retry with a manual run of this workflow."
+            exit 1
+          fi
+          echo "release=true" >> "$GITHUB_OUTPUT"
+          echo "info: distribution.json moved from $PREVIOUS to $VERSION; releasing"
+      - name: Verify distribution guards
+        if: steps.target.outputs.release == 'true'
+        run: python -m unittest discover -s tests -v
+      - name: Check in-game acceptance and Nexus target
+        id: gate
+        if: steps.target.outputs.release == 'true'
+        env:
+          RELEASE_TAG: ${{ steps.target.outputs.tag }}
           NEXUS_FILE_GROUP_ID: ${{ vars.NEXUS_FILE_GROUP_ID }}
           NEXUS_MOD_ID: ${{ vars.NEXUS_MOD_ID }}
           NEXUS_API_KEY: ${{ secrets.NEXUSMODS_API_KEY }}
-          PUBLISH_NEXUS: ${{ github.event_name == 'release' || inputs.publish_nexus }}
+          PUBLISH_NEXUS: ${{ github.event_name == 'push' || inputs.publish_nexus }}
         run: python tools/distribution.py preflight
       - name: Check and prepare original upstream ZIP
         id: package
+        if: steps.target.outputs.release == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: python tools/distribution.py prepare
-      - name: Attach checked archive and receipt to GitHub release
+      - name: Publish the GitHub release with the checked archive and receipt
+        if: steps.target.outputs.release == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ inputs.tag || github.event.release.tag_name }}
+          RELEASE_TAG: ${{ steps.target.outputs.tag }}
+          VERSION: ${{ steps.package.outputs.version }}
+          NOTES: ${{ steps.package.outputs.notes }}
           ASSET: ${{ steps.package.outputs.asset }}
           RECEIPT: ${{ steps.package.outputs.receipt }}
-        run: gh release upload "$RELEASE_TAG" "$ASSET" "$RECEIPT" --repo "$GITHUB_REPOSITORY" --clobber
+        run: |
+          set -euo pipefail
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "$ASSET" "$RECEIPT" --repo "$GITHUB_REPOSITORY" --clobber
+            echo "info: attached the checked archive to the existing release $RELEASE_TAG"
+          else
+            gh release create "$RELEASE_TAG" "$ASSET" "$RECEIPT" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --latest --title "UE4SS $VERSION for the cabin game" --notes "$NOTES"
+            echo "info: published GitHub release $RELEASE_TAG"
+          fi
       - name: Upload new file version to Nexus
         if: steps.gate.outputs.nexus_ready == 'true'
         # Nexus-Mods/upload-action v1.0.0-beta.10, pinned to a commit.
@@ -74,6 +122,7 @@ jobs:
           archive_existing_version: true
           update_mod_version: true
       - name: Record Nexus acknowledgement or deliberate skip
+        if: steps.target.outputs.release == 'true'
         env:
           READY: ${{ steps.gate.outputs.nexus_ready }}
           STATUS: ${{ steps.gate.outputs.nexus_status }}
@@ -84,7 +133,17 @@ jobs:
             exit 1
           fi
           printf 'Nexus status: %s. Version ID: %s\n' "$STATUS" "${VERSION_ID:-not attempted}" >> "$GITHUB_STEP_SUMMARY"
+      # A release made with GITHUB_TOKEN starts no other workflow, so the announcement is dispatched here.
+      - name: Dispatch Discord announcement
+        if: success() && steps.target.outputs.release == 'true' && github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.target.outputs.tag }}
+        run: |
+          gh workflow run discord.yml --repo "$GITHUB_REPOSITORY" --ref "$RELEASE_TAG" -f tag="$RELEASE_TAG" -f announce=true
+          echo "info: dispatched the Discord announcement for $RELEASE_TAG"
       - uses: actions/upload-artifact@v7.0.2
+        if: steps.target.outputs.release == 'true'
         with:
           name: release-package
           path: dist/*

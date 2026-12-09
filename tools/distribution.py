@@ -17,7 +17,10 @@ UPSTREAM = 'https://api.github.com/repos/UE4SS-RE/RE-UE4SS'
 # The experimental release keeps older builds, so pinned URLs point there.
 LATEST_TAG = 'experimental-latest'
 ARCHIVE_TAG = 'experimental'
-ASSET_PATTERN = re.compile(r'^UE4SS_(v\d+\.\d+\.\d+-\d+-g[0-9a-f]+)\.zip$')
+# Update proposals follow stable upstream releases only; each one needs an in-game test before it ships.
+STABLE_URL = f'{UPSTREAM}/releases/latest'
+ASSET_PATTERN = re.compile(r'^UE4SS_(v\d+\.\d+\.\d+(?:-\d+-g[0-9a-f]+)?)\.zip$')
+VERSION_PATTERN = re.compile(r'v(\d+)\.(\d+)\.(\d+)(?:-(\d+)-g[0-9a-f]+)?')
 REQUIRED = {'dwmapi.dll', 'ue4ss/UE4SS.dll', 'ue4ss/LICENSE'}
 
 def get(url, api=False):
@@ -108,9 +111,13 @@ def prepare(manifest, source=None, target=None):
 def release_gate(manifest, environment):
     if environment.get('RELEASE_TAG') != manifest['version']:
         raise ValueError('release tag does not match the selected upstream version')
-    approved = environment.get('NEXUS_APPROVED_SHA256', '')
-    if approved != manifest['sha256']:
-        raise ValueError(f'package is not approved for publication: required SHA-256={manifest["sha256"]}, configured={approved or "absent"}')
+    acceptance = manifest.get('acceptance') or {}
+    if acceptance.get('sha256') != manifest['sha256']:
+        raise ValueError(f'package has no in-game acceptance: record acceptance.sha256={manifest["sha256"]} in distribution.json after the game test, found {acceptance.get("sha256") or "absent"}')
+    if acceptance.get('gameBuild') != manifest.get('gameBuild'):
+        raise ValueError(f'acceptance game build {acceptance.get("gameBuild") or "absent"} differs from distribution.json gameBuild {manifest.get("gameBuild")}')
+    if not str(acceptance.get('evidence', '')).strip():
+        raise ValueError('acceptance.evidence is empty; describe the game test that passed')
     publish = environment.get('PUBLISH_NEXUS', 'false')
     if publish not in {'true', 'false'}:
         raise ValueError('PUBLISH_NEXUS must be true or false')
@@ -130,43 +137,75 @@ def release_gate(manifest, environment):
 def latest_basic(assets):
     candidates = [asset for asset in assets if ASSET_PATTERN.fullmatch(asset['name'])]
     if not candidates:
-        raise ValueError('upstream experimental release has no recognizable basic asset')
+        raise ValueError('upstream release has no recognizable basic asset')
     return max(candidates, key=lambda asset: (asset['created_at'], asset['id']))
 
-def candidate(manifest):
-    asset = latest_basic(release_assets(LATEST_TAG))
+def version_key(version):
+    match = VERSION_PATTERN.fullmatch(version)
+    if not match:
+        raise ValueError(f'unrecognized UE4SS version: {version}')
+    return tuple(int(part or 0) for part in match.groups())
+
+def license_digest(data):
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        return hashlib.sha256(archive.read('ue4ss/LICENSE').replace(b'\r\n', b'\n')).hexdigest()
+
+def pull_request_body(manifest, proposal, release_url, license_changed):
+    lines = [
+        f'New stable UE4SS release: [{proposal["version"]}]({release_url}). Selected now: {manifest["version"]}.',
+        '',
+        '## Before merging',
+        '',
+        f'1. Test the ZIP in game (game build {proposal["gameBuild"]}): game start, the Cabin mods load, one round of gameplay, Vortex install and purge. The ZIP is the `ue4ss-upstream-candidate` artifact of this run and `{proposal["url"]}`.',
+        f'2. Add `"acceptance": {{"sha256": "{proposal["sha256"]}", "gameBuild": "{proposal["gameBuild"]}", "evidence": "<what passed>"}}` to `distribution.json` on this branch.',
+        '3. Merge. The merge publishes the GitHub release, the Nexus file and the Discord announcement.',
+    ]
+    if license_changed:
+        lines += ['', f'The upstream license changed. Compare it with `licenses/UE4SS-MIT.txt` and update that file: new SHA-256 {proposal["licenseSha256"]}.']
+    return '\n'.join(lines) + '\n'
+
+def candidate(manifest, write=False):
+    release = json.loads(get(STABLE_URL, api=True))
+    asset = latest_basic(release['assets'])
     digest = asset.get('digest', '')
     if not re.fullmatch(r'sha256:[0-9a-f]{64}', digest or ''):
         raise ValueError(f'upstream basic asset {asset["name"]} has no usable SHA-256 digest')
-    if digest.removeprefix('sha256:') == manifest['sha256']:
-        print('info: newest upstream basic package equals the selected version')
+    version = ASSET_PATTERN.fullmatch(asset['name'])[1]
+    if digest.removeprefix('sha256:') == manifest['sha256'] or version_key(version) <= version_key(manifest['version']):
+        print(f'info: newest stable upstream release {version} is not newer than the selected {manifest["version"]}')
         output({'changed': False})
         return {'status': 'unchanged', 'asset': asset['name']}
-    archived = find_asset(ARCHIVE_TAG, asset['name'], digest)
-    if archived:
-        asset = archived
-    else:
-        print(f'warn: {asset["name"]} is not in upstream release {ARCHIVE_TAG} yet, the proposed url is on the rolling {LATEST_TAG} release', file=sys.stderr)
-    proposal = {'asset': asset['name'], 'assetId': asset['id'], 'version': ASSET_PATTERN.fullmatch(asset['name'])[1],
-                'sha256': digest.removeprefix('sha256:'), 'bytes': asset['size'], 'url': asset['browser_download_url'],
-                'approvedForNexus': False, 'status': 'unapproved upstream candidate'}
+    commit = json.loads(get(f'{UPSTREAM}/commits/{release["tag_name"]}', api=True))['sha']
+    proposal = {key: value for key, value in manifest.items() if key != 'acceptance'}
+    proposal.update({'version': version, 'assetId': asset['id'], 'asset': asset['name'], 'url': asset['browser_download_url'],
+                     'sha256': digest.removeprefix('sha256:'), 'bytes': asset['size'], 'sourceCommit': commit,
+                     'releaseNotes': manifest['releaseNotes'].replace(manifest['version'], version)})
     data = get(proposal['url'])
     validate(data, proposal)
+    proposal['licenseSha256'] = license_digest(data)
+    license_changed = proposal['licenseSha256'] != manifest['licenseSha256']
+    if license_changed:
+        print(f'warn: upstream license of {version} differs from the selected one; the pull request asks for a license review', file=sys.stderr)
     directory = ROOT / 'dist/candidate'
     directory.mkdir(parents=True, exist_ok=True)
     (directory / proposal['asset']).write_bytes(data)
-    (directory / 'candidate.json').write_text(json.dumps(proposal, indent=2) + '\n', encoding='utf-8')
-    output({'changed': True})
+    (directory / 'distribution.json').write_text(json.dumps(proposal, indent=2) + '\n', encoding='utf-8')
+    (directory / 'pull-request.md').write_text(pull_request_body(manifest, proposal, release['html_url'], license_changed), encoding='utf-8')
+    if write:
+        (ROOT / 'distribution.json').write_text(json.dumps(proposal, indent=2) + '\n', encoding='utf-8')
+        print(f'info: distribution.json now selects {version}; in-game acceptance is pending')
+    output({'changed': True, 'version': version})
     return proposal
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('operation', choices=['prepare', 'preflight', 'candidate'])
     parser.add_argument('--source', type=Path)
+    parser.add_argument('--write', action='store_true', help='candidate: also update distribution.json')
     args = parser.parse_args()
     manifest = json.loads((ROOT / 'distribution.json').read_text(encoding='utf-8'))
     if args.operation == 'candidate':
-        report = candidate(manifest)
+        report = candidate(manifest, args.write)
     elif args.operation == 'preflight':
         report = release_gate(manifest, os.environ)
         output(report)

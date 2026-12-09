@@ -16,38 +16,30 @@ Use Python 3.13. `python tools/distribution.py prepare` creates the package and
 receipt under `dist`. Use `--source <original.zip>` to check a local copy.
 `python -m unittest discover -s tests` runs the offline guards.
 
-## Upstream candidates
+## Update flow
 
-The daily **Check upstream** workflow uses read-only permissions and also supports
-manual dispatch. It selects the newest basic ZIP from `experimental-latest`,
-checks the asset's reported SHA-256 and required archive files, and retains it as
-an unapproved workflow artifact. The proposed `url` and `assetId` come from the
-`experimental` archive once the build is there. No candidate changes the tracked selection,
-creates a release or uploads to Nexus. If upstream omits a digest, the job fails
-instead of treating the asset as verified.
+1. **New stable UE4SS release.** The daily **Propose UE4SS updates** workflow reads
+   upstream's latest stable release. When it is newer than `distribution.json`, it
+   checks the asset's SHA-256, archive paths and loader files, rewrites every manifest
+   field together and opens the pull request `feat(distribution): select UE4SS <version>`.
+   The ZIP is kept as the run's `ue4ss-upstream-candidate` artifact. A pull request that
+   was closed unmerged is not proposed again. If upstream omits a digest, the job fails
+   instead of treating the asset as verified.
+2. **In-game test.** Test game startup, the Cabin mods, one round of gameplay, loader logs
+   and Vortex install and purge with the candidate ZIP. Then add the acceptance block to
+   `distribution.json` on the pull request branch:
+   `"acceptance": {"sha256": "<package SHA-256>", "gameBuild": "<game build>", "evidence": "<what passed>"}`.
+   CI checks do not replace this test.
+3. **Merge.** The push to `main` changes the version in `distribution.json`, and the
+   **Release and update Nexus** workflow publishes it: the tag and GitHub release with the
+   original ZIP and its receipt, the Nexus file and the Discord announcement. Without a
+   matching acceptance block the run fails before anything is published.
 
-Before selecting a new candidate, test game startup, the required gameplay mods,
-loader logs and the affected installation/removal paths. Check its source/license
-and update all manifest fields together. Record the actual game/mod versions and
-validation limits in the release notes. CI checks do not replace game tests.
-
-## Release and Nexus updates
-
-Publish a stable GitHub release whose tag equals `distribution.json`'s version.
-The workflow verifies the tagged manifest, builds the exact package and attaches
-it with its receipt. `NEXUS_APPROVED_SHA256` must equal that package's SHA-256;
-set it only after the relevant game/mod checks. A changed package needs a new
-approval checksum. Prereleases do not start Nexus publication.
-
-Manual dispatch takes an existing release tag. **publish_nexus** defaults to
-false. An unchecked run only prepares the checked GitHub assets. The first Nexus
-upload stays manual; if no file-group ID exists, a stable release records an
-explicit Nexus skip. Once a target is configured, missing authentication fails
-before any upload. The public repo uses the existing organization secret.
+A manual run of **Release and update Nexus** retries an existing version. **publish_nexus**
+defaults to false; check the Nexus file versions before a retry with it.
 
 | Setting | Purpose |
 |---|---|
-| Variable `NEXUS_APPROVED_SHA256` | Exact package approved by the game/mod checks |
 | Variable `NEXUS_FILE_GROUP_ID` | API File ID of this loader page's Main File |
 | Variable `NEXUS_MOD_ID` | API Unique Mod ID for this loader page's Changelogs tab |
 | Secret `NEXUSMODS_API_KEY` | Existing organizational Nexus key |
