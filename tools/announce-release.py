@@ -51,8 +51,8 @@ def changelog(manifest, previous):
 
 
 def previous_version(current):
-    """Return the version distribution.json selected before the release commit, if it differs."""
-    shown = subprocess.run(["git", "show", "HEAD^:distribution.json"], cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
+    """Return the version distribution.json selected before the tagged release commit, if it differs."""
+    shown = subprocess.run(["git", "show", f"{current}^:distribution.json"], cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
     if shown.returncode:
         print(f"warn: previous distribution.json unreadable; announcing without the old version: {shown.stderr.strip()}")
         return None
