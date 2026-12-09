@@ -45,9 +45,8 @@ loader's `dwmapi.dll` and `ue4ss` folder. Mods that require UE4SS will stop work
 
 ## Updates and licenses
 
-The daily **Check upstream** Action prepares newer basic builds as unapproved
-candidates. After game/mod checks, a selected version can be released and sent
-to an existing Nexus Main File. See [publishing](docs/publishing.md).
+A new stable UE4SS release opens an update pull request here. It is released
+after an in-game test with the Cabin mods. See [publishing](docs/publishing.md).
 
 The [exact upstream source](https://github.com/UE4SS-RE/RE-UE4SS/tree/5e627997bf265ae6fc89d23357543d8c8ac05a6f)
 and its [MIT license](licenses/UE4SS-MIT.txt) remain unchanged. Our distribution

@@ -29,7 +29,8 @@ def selection(data):
     return {'asset': 'UE4SS_v3.0.1-1164-g5e627997.zip', 'version': 'v3.0.1-1164-g5e627997',
             'sha256': hashlib.sha256(data).hexdigest(), 'bytes': len(data),
             'url': 'https://example.invalid/asset.zip', 'sourceCommit': '5e627997' + '0' * 32,
-            'licenseSha256': hashlib.sha256(LICENSE).hexdigest(), 'releaseNotes': 'Unchanged upstream package.'}
+            'licenseSha256': hashlib.sha256(LICENSE).hexdigest(), 'gameBuild': '25553694',
+            'releaseNotes': 'Unmodified UE4SS basic build v3.0.1-1164-g5e627997 for the cabin game.'}
 
 class ArchiveTests(unittest.TestCase):
     def setUp(self):
@@ -104,23 +105,39 @@ class ArchiveTests(unittest.TestCase):
 class PublicationTests(unittest.TestCase):
     def setUp(self):
         self.manifest = selection(archive())
-        self.env = {'RELEASE_TAG': self.manifest['version'], 'NEXUS_APPROVED_SHA256': self.manifest['sha256']}
+        self.manifest['acceptance'] = {'sha256': self.manifest['sha256'], 'gameBuild': '25553694', 'evidence': 'game start and gameplay passed'}
+        self.env = {'RELEASE_TAG': self.manifest['version']}
 
     def test_reject_wrong_tag(self):
         self.env['RELEASE_TAG'] = 'v3.0.1'
         with self.assertRaisesRegex(ValueError, 'release tag'):
             d.release_gate(self.manifest, self.env)
 
-    def test_reject_absent_or_wrong_approval(self):
-        for approved in ('', '0' * 64):
-            with self.subTest(approved=approved):
-                self.env['NEXUS_APPROVED_SHA256'] = approved
-                with self.assertRaisesRegex(ValueError, 'not approved'):
+    def test_reject_absent_or_wrong_acceptance(self):
+        for accepted in ('', '0' * 64):
+            with self.subTest(accepted=accepted):
+                self.manifest['acceptance']['sha256'] = accepted
+                with self.assertRaisesRegex(ValueError, 'no in-game acceptance'):
                     d.release_gate(self.manifest, self.env)
 
-    def test_changed_package_cannot_reuse_approval(self):
+    def test_missing_acceptance_blocks(self):
+        del self.manifest['acceptance']
+        with self.assertRaisesRegex(ValueError, 'no in-game acceptance'):
+            d.release_gate(self.manifest, self.env)
+
+    def test_changed_package_cannot_reuse_acceptance(self):
         self.manifest['sha256'] = '1' * 64
-        with self.assertRaisesRegex(ValueError, 'not approved'):
+        with self.assertRaisesRegex(ValueError, 'no in-game acceptance'):
+            d.release_gate(self.manifest, self.env)
+
+    def test_acceptance_needs_matching_game_build(self):
+        self.manifest['gameBuild'] = '99999999'
+        with self.assertRaisesRegex(ValueError, 'game build'):
+            d.release_gate(self.manifest, self.env)
+
+    def test_acceptance_needs_evidence(self):
+        self.manifest['acceptance']['evidence'] = '  '
+        with self.assertRaisesRegex(ValueError, 'evidence is empty'):
             d.release_gate(self.manifest, self.env)
 
     def test_manual_default_skips_without_secret(self):
@@ -157,56 +174,69 @@ class CandidateTests(unittest.TestCase):
     def setUp(self):
         self.data = archive()
         self.manifest = selection(self.data)
-        self.asset = {'name': self.manifest['asset'], 'id': 1, 'created_at': '2026-10-09T08:29:48Z',
-                      'digest': 'sha256:' + self.manifest['sha256'], 'size': len(self.data),
-                      'browser_download_url': self.manifest['url']}
+        self.manifest['acceptance'] = {'sha256': self.manifest['sha256'], 'gameBuild': '25553694', 'evidence': 'passed'}
+        self.asset = {'name': 'UE4SS_v4.0.0.zip', 'id': 7, 'created_at': '2026-11-12T01:50:15Z',
+                      'digest': 'sha256:' + hashlib.sha256(self.data).hexdigest(), 'size': len(self.data),
+                      'browser_download_url': 'https://example.invalid/v4.0.0/UE4SS_v4.0.0.zip'}
+        self.release = {'tag_name': 'v4.0.0', 'html_url': 'https://example.invalid/releases/v4.0.0', 'assets': [self.asset]}
+        self.manifest['sha256'] = '0' * 64
+
+    def responses(self, data=None):
+        return [json.dumps(self.release).encode(), json.dumps({'sha': 'f' * 40}).encode(), self.data if data is None else data]
 
     def test_newest_basic_excludes_dev_and_other_files(self):
-        newer = {**self.asset, 'id': 2, 'created_at': '2026-10-10T00:00:00Z', 'name': 'UE4SS_v3.0.1-1165-g12345678.zip'}
-        dev = {**newer, 'id': 3, 'name': 'UE4SS_Dev_v3.0.1-1165-g12345678.zip'}
+        newer = {**self.asset, 'id': 8, 'created_at': '2026-11-13T00:00:00Z', 'name': 'UE4SS_v4.0.1.zip'}
+        dev = {**newer, 'id': 9, 'name': 'zDEV-UE4SS_v4.0.1.zip'}
         self.assertEqual(d.latest_basic([self.asset, dev, newer]), newer)
 
     def test_missing_basic_asset_fails(self):
         with self.assertRaisesRegex(ValueError, 'no recognizable basic asset'):
             d.latest_basic([])
 
+    def test_version_order(self):
+        self.assertLess(d.version_key('v3.0.1-1164-g5e627997'), d.version_key('v4.0.0'))
+        self.assertLess(d.version_key('v4.0.0'), d.version_key('v4.0.0-37-ge88ee20e'))
+        with self.assertRaisesRegex(ValueError, 'unrecognized'):
+            d.version_key('experimental-latest')
+
     def test_same_package_does_not_download_or_write(self):
-        with patch.object(d, 'get', return_value=json.dumps({'assets': [self.asset]}).encode()) as get, patch.dict(os.environ, {}, clear=True):
+        self.manifest['sha256'] = self.asset['digest'].removeprefix('sha256:')
+        with patch.object(d, 'get', return_value=json.dumps(self.release).encode()) as get, patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(d.candidate(self.manifest)['status'], 'unchanged')
+            self.assertEqual(get.call_count, 1)
+
+    def test_older_stable_is_not_proposed(self):
+        self.manifest['version'] = 'v4.0.0-37-ge88ee20e'
+        with patch.object(d, 'get', return_value=json.dumps(self.release).encode()) as get, patch.dict(os.environ, {}, clear=True):
             self.assertEqual(d.candidate(self.manifest)['status'], 'unchanged')
             self.assertEqual(get.call_count, 1)
 
     def test_missing_digest_fails(self):
         self.asset['digest'] = None
-        with patch.object(d, 'get', return_value=json.dumps({'assets': [self.asset]}).encode()):
+        with patch.object(d, 'get', return_value=json.dumps(self.release).encode()):
             with self.assertRaisesRegex(ValueError, 'no usable SHA-256'):
                 d.candidate(self.manifest)
 
-    def test_new_candidate_keeps_selection_and_remains_unapproved(self):
-        selected = copy.deepcopy(self.manifest)
-        self.manifest['sha256'] = '0' * 64
-        responses = [json.dumps({'assets': [self.asset]}).encode(), json.dumps({'assets': []}).encode(), self.data]
-        with tempfile.TemporaryDirectory() as folder, patch.object(d, 'ROOT', Path(folder)), patch.dict(os.environ, {}, clear=True), patch.object(d, 'get', side_effect=responses):
+    def test_proposal_drops_acceptance_and_keeps_selection(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(d, 'ROOT', Path(folder)), patch.dict(os.environ, {}, clear=True), patch.object(d, 'get', side_effect=self.responses()):
             report = d.candidate(self.manifest)
-            self.assertFalse(report['approvedForNexus'])
-            self.assertEqual(report['url'], self.asset['browser_download_url'])
-            self.assertEqual((Path(folder) / 'dist/candidate' / selected['asset']).read_bytes(), self.data)
-            self.assertEqual(self.manifest['sha256'], '0' * 64)
+            self.assertNotIn('acceptance', report)
+            self.assertEqual((report['version'], report['sourceCommit'], report['url']), ('v4.0.0', 'f' * 40, self.asset['browser_download_url']))
+            self.assertIn('v4.0.0', report['releaseNotes'])
+            self.assertEqual(report['licenseSha256'], hashlib.sha256(LICENSE).hexdigest())
+            self.assertEqual((Path(folder) / 'dist/candidate/UE4SS_v4.0.0.zip').read_bytes(), self.data)
+            self.assertIn('acceptance', (Path(folder) / 'dist/candidate/pull-request.md').read_text(encoding='utf-8'))
             self.assertFalse((Path(folder) / 'distribution.json').exists())
 
-    def test_candidate_prefers_archive_url(self):
-        self.manifest['sha256'] = '0' * 64
-        archived = {**self.asset, 'id': 9, 'browser_download_url': 'https://example.invalid/experimental/asset.zip'}
-        other = {**archived, 'id': 8, 'digest': 'sha256:' + '1' * 64, 'browser_download_url': 'https://example.invalid/other.zip'}
-        responses = [json.dumps({'assets': [self.asset]}).encode(), json.dumps({'assets': [other, archived]}).encode(), self.data]
-        with tempfile.TemporaryDirectory() as folder, patch.object(d, 'ROOT', Path(folder)), patch.dict(os.environ, {}, clear=True), patch.object(d, 'get', side_effect=responses) as get:
-            report = d.candidate(self.manifest)
-            self.assertEqual((report['url'], report['assetId']), (archived['browser_download_url'], 9))
-            self.assertIn('/releases/tags/experimental', get.call_args_list[1].args[0])
-            self.assertEqual(get.call_args_list[2].args[0], archived['browser_download_url'])
+    def test_write_updates_distribution(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(d, 'ROOT', Path(folder)), patch.dict(os.environ, {}, clear=True), patch.object(d, 'get', side_effect=self.responses()):
+            d.candidate(self.manifest, write=True)
+            written = json.loads((Path(folder) / 'distribution.json').read_text(encoding='utf-8'))
+            self.assertEqual(written['version'], 'v4.0.0')
+            self.assertNotIn('acceptance', written)
 
     def test_modified_candidate_fails_before_artifact(self):
-        self.manifest['sha256'] = '0' * 64
-        with tempfile.TemporaryDirectory() as folder, patch.object(d, 'ROOT', Path(folder)), patch.object(d, 'get', side_effect=[json.dumps({'assets': [self.asset]}).encode(), json.dumps({'assets': []}).encode(), self.data + b'x']):
+        with tempfile.TemporaryDirectory() as folder, patch.object(d, 'ROOT', Path(folder)), patch.object(d, 'get', side_effect=self.responses(self.data + b'x')):
             with self.assertRaisesRegex(ValueError, 'SHA-256 mismatch'):
                 d.candidate(self.manifest)
             self.assertFalse((Path(folder) / 'dist').exists())
@@ -262,7 +292,9 @@ class NoticeTests(unittest.TestCase):
     def test_selected_license_hash_and_source(self):
         manifest = json.loads((ROOT / 'distribution.json').read_text())
         self.assertEqual(hashlib.sha256(LICENSE).hexdigest(), manifest['licenseSha256'])
-        self.assertTrue(manifest['sourceCommit'].startswith(manifest['version'].split('-g')[-1]))
+        if '-g' in manifest['version']:
+            self.assertTrue(manifest['sourceCommit'].startswith(manifest['version'].split('-g')[-1]))
+        self.assertRegex(manifest['sourceCommit'], '^[0-9a-f]{40}$')
 
     def test_public_readme_support_and_local_links(self):
         text = (ROOT / 'README.md').read_text(encoding='utf-8')
