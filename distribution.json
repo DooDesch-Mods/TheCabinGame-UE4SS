@@ -7,7 +7,12 @@
   "bytes": 8758673,
   "sourceCommit": "30afe5fff94a94c2313e220b2002059a080da9a0",
   "licenseSha256": "ddc030e25d0ea87aca4ae84c0ed3f868d69273c00c0c12ea1e26f1c6130f5d2e",
-  "gameBuild": "25553694",
+  "gameBuild": "26649725",
   "unrealVersion": "5.5",
-  "releaseNotes": "Unmodified UE4SS basic build v4.0.0 for the cabin game. See the release page for the tested game and mod versions. Upstream copyright and MIT license are preserved."
+  "releaseNotes": "Unmodified UE4SS basic build v4.0.0 for the cabin game. See the release page for the tested game and mod versions. Upstream copyright and MIT license are preserved.",
+  "acceptance": {
+    "sha256": "251ad0d1381a241750e036f5918cbf2b5d7ec58ebc608cb2dd09d459d0c81e45",
+    "gameBuild": "26649725",
+    "evidence": "Game build 26649725 with all nine Cabin Lua mods: main menu, solo lobby to seated at the table (13 checks) and LAN host plus peer (21 checks) passed with no Lua errors. ZIP layout matches the accepted v3 basic build for Vortex. Tested on 2026-12-09."
+  }
 }
